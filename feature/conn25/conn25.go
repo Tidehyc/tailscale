@@ -45,6 +45,7 @@ import (
 	"tailscale.com/types/logger"
 	"tailscale.com/types/views"
 	"tailscale.com/util/clientmetric"
+	"tailscale.com/util/coalescedop"
 	"tailscale.com/util/dnsname"
 	"tailscale.com/util/mak"
 	"tailscale.com/util/set"
@@ -82,10 +83,12 @@ func init() {
 		return
 	}
 	ipnext.RegisterExtension(featureName, func(logf logger.Logf, sb ipnext.SafeBackend) (ipnext.Extension, error) {
-		return &extension{
+		e := &extension{
 			conn25:  newConn25(logger.WithPrefix(logf, "conn25: ")),
 			backend: sb,
-		}, nil
+		}
+		e.grantRefresh = coalescedop.New(e.refreshGrants)
+		return e, nil
 	})
 	ipnlocal.RegisterPeerAPIHandler("/v0/connector/transit-ip", handleConnectorTransitIP)
 	ipnlocal.HookReplyToDNSQueries.Add(handleHookReplyToDNSQueries)
@@ -121,6 +124,10 @@ type extension struct {
 	conn25                *Conn25            // safe for concurrent access and only set at creation
 	backend               ipnext.SafeBackend // safe for concurrent access and only set at creation
 	clearAllDatapathFlows func()             // safe for concurrent access and only set at creation
+	// grantRefresh calls refreshGrants, serializing and coalescing the calls
+	// the policy change hook makes. Safe for concurrent access and only set at
+	// creation. See [extension.onPolicyChange].
+	grantRefresh *coalescedop.CoalescedOp
 
 	host      ipnext.Host             // set in Init, read-only after
 	ctxCancel context.CancelCauseFunc // cancels sendLoop goroutine
@@ -496,14 +503,29 @@ func (e *extension) onSelfChange(selfNode tailcfg.NodeView) {
 // The hook runs with LocalBackend.mu held, so the refresh itself, which walks
 // every mapping and repeatedly takes the lock the datapath needs for every
 // inbound packet, goes on a goroutine of ours rather than holding up the
-// backend for as long as the datapath is busy.
+// backend for as long as the datapath is busy. [coalescedop.CoalescedOp.Do]
+// never blocks, so the hook still returns promptly as its contract requires.
+//
+// Owning that goroutine is what keeps two refreshes from overlapping, which
+// the hook's ordering alone does not: the one that read the older filter
+// could store its grants last, restoring permissions the newer filter had
+// narrowed or revoked and leaving them in place until the next change or the
+// mapping's hourly expiry. A change arriving while a refresh is in flight
+// instead has one further refresh made once it finishes, which both preserves
+// the ordering and coalesces a burst of changes, as netmap churn on a large
+// tailnet produces, into a single further pass rather than one per change.
 func (e *extension) onPolicyChange() {
-	go e.refreshGrants()
+	e.grantRefresh.Do()
 }
 
 // refreshGrants re-reads the grants the connector has stored, under the
-// capabilities the current packet filter gives each peer. It runs on its own
-// goroutine; see [extension.onPolicyChange].
+// capabilities the current packet filter gives each peer. It runs on a
+// goroutine of [extension.grantRefresh]'s, which serializes it; see
+// [extension.onPolicyChange].
+//
+// The node backend is read per call rather than captured, so a refresh owed
+// to a change that arrived mid-pass reads the grants of whichever node is
+// current when it runs.
 func (e *extension) refreshGrants() {
 	if !e.conn25.isConfigured() {
 		return
