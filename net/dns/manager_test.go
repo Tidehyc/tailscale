@@ -562,9 +562,10 @@ func TestManager(t *testing.T) {
 			os: OSConfig{
 				Nameservers:   serviceAddr46,
 				SearchDomains: fqdns("corp.ts.net"),
-				MatchDomains:  fqdns("64.100.in-addr.arpa", "corp.ts.net", "extra.example.com"),
+				MatchDomains:  fqdns("64.100.in-addr.arpa", "corp.ts.net", "extra.example.com", "ts.net"),
 			},
 			rs: resolver.Config{
+				Routes:       upstreams("ts.net.", "8.8.8.8"),
 				Hosts:        hosts("extra.example.com.", "100.64.0.9"),
 				LocalDomains: fqdns("64.100.in-addr.arpa.", "corp.ts.net.", "extra.example.com."),
 			},
@@ -585,9 +586,10 @@ func TestManager(t *testing.T) {
 			os: OSConfig{
 				Nameservers:   serviceAddr46,
 				SearchDomains: fqdns("corp.ts.net"),
-				MatchDomains:  fqdns("corp.ts.net", "extra.example.com"),
+				MatchDomains:  fqdns("corp.ts.net", "extra.example.com", "ts.net"),
 			},
 			rs: resolver.Config{
+				Routes:       upstreams("ts.net.", "8.8.8.8"),
 				Hosts:        hosts("extra.example.com.", "100.64.0.9"),
 				LocalDomains: fqdns("corp.ts.net.", "extra.example.com."),
 			},
@@ -673,15 +675,55 @@ func TestManager(t *testing.T) {
 				},
 				Nameservers:   serviceAddr46,
 				SearchDomains: fqdns("corp.ts.net"),
-				MatchDomains:  fqdns("100.100.in-addr.arpa", "corp.ts.net"),
+				MatchDomains:  fqdns("100.100.in-addr.arpa", "corp.ts.net", "ts.net"),
 			},
 			rs: resolver.Config{
+				Routes: upstreams("ts.net.", "192.168.1.1"),
 				Hosts: hosts(
 					"self.corp.ts.net.", "100.100.0.1",
 					"shared.tail1234.ts.net.", "100.100.0.9"),
 				LocalDomains: fqdns("100.100.in-addr.arpa.", "corp.ts.net."),
 			},
 			goos: "windows",
+		},
+		{
+			// When GetBaseConfig fails on a split-DNS OS, ts.net. must not be
+			// added to MatchDomains (which would loop if tsdns fell back to the
+			// OS stub resolver).
+			name: "split-dns-no-base-config-omits-ts-net-route",
+			in: Config{
+				Routes:        upstreams("corp.ts.net.", ""),
+				SearchDomains: fqdns("corp.ts.net"),
+			},
+			split: true,
+			bsErr: ErrGetBaseConfigNotSupported,
+			os: OSConfig{
+				Nameservers:   serviceAddr46,
+				SearchDomains: fqdns("corp.ts.net"),
+				MatchDomains:  fqdns("corp.ts.net"),
+			},
+			rs: resolver.Config{
+				LocalDomains: fqdns("corp.ts.net."),
+			},
+		},
+		{
+			// When GetBaseConfig returns empty resolvers on a split-DNS OS,
+			// ts.net. is likewise omitted from MatchDomains.
+			name: "split-dns-empty-base-config-omits-ts-net-route",
+			in: Config{
+				Routes:        upstreams("corp.ts.net.", ""),
+				SearchDomains: fqdns("corp.ts.net"),
+			},
+			split: true,
+			bs:    OSConfig{},
+			os: OSConfig{
+				Nameservers:   serviceAddr46,
+				SearchDomains: fqdns("corp.ts.net"),
+				MatchDomains:  fqdns("corp.ts.net"),
+			},
+			rs: resolver.Config{
+				LocalDomains: fqdns("corp.ts.net."),
+			},
 		},
 		{
 			// MagicDNSHostsUnrouted on a split-DNS manager with no base config

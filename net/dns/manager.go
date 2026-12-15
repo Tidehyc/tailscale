@@ -455,6 +455,14 @@ func (m *Manager) compileConfig(cfg Config) (rcfg resolver.Config, ocfg OSConfig
 	// queries to quad-100 can be forwarded to the underlying resolver.
 	if supportsSplitDNS && !isIOS && (!isSandboxedApple || scopeApple) {
 		ocfg.MatchDomains = cfg.matchDomains()
+		if needsTSNetSplitRoute(cfg, rcfg.LocalDomains) {
+			if base, err := m.os.GetBaseConfig(); err == nil {
+				if defaultRoutes := underlyingResolvers(base); len(defaultRoutes) > 0 {
+					rcfg.Routes[tsNetFQDN] = defaultRoutes
+					ocfg.MatchDomains = appendSortedUniqueFQDN(ocfg.MatchDomains, tsNetFQDN)
+				}
+			}
+		}
 		return rcfg, ocfg, nil
 	}
 
@@ -514,6 +522,9 @@ func (m *Manager) compileConfig(cfg Config) (rcfg resolver.Config, ocfg OSConfig
 		// Include the authoritative MagicDNS roots, not just upstream routes.
 		// Do not union search-only domains: that would capture their queries.
 		ocfg.MatchDomains = cfg.matchDomains()
+		if len(defaultRoutes) > 0 && needsTSNetSplitRoute(cfg, rcfg.LocalDomains) {
+			ocfg.MatchDomains = appendSortedUniqueFQDN(ocfg.MatchDomains, tsNetFQDN)
+		}
 	}
 	rcfg.Routes["."] = defaultRoutes
 	// Append base config search domains, but only if not already present.
@@ -526,6 +537,37 @@ func (m *Manager) compileConfig(cfg Config) (rcfg resolver.Config, ocfg OSConfig
 	}
 
 	return rcfg, ocfg, nil
+}
+
+const tsNetFQDN = dnsname.FQDN("ts.net.")
+
+// needsTSNetSplitRoute reports whether a split-DNS configuration has an
+// authoritative MagicDNS suffix under ts.net. without an explicit ts.net.
+// route from control. When true and underlying OS resolvers are available,
+// compileConfig routes ts.net. to quad-100 (capturing shared-in peers from
+// other tailnets without per-peer split-DNS rules) and forwards non-local
+// *.ts.net. queries directly to the OS's underlying resolvers.
+func needsTSNetSplitRoute(cfg Config, localDomains []dnsname.FQDN) bool {
+	if _, ok := cfg.Routes[tsNetFQDN]; ok {
+		return false
+	}
+	for _, d := range localDomains {
+		if d != tsNetFQDN && tsNetFQDN.Contains(d) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendSortedUniqueFQDN(s []dnsname.FQDN, v dnsname.FQDN) []dnsname.FQDN {
+	if slices.Contains(s, v) {
+		return s
+	}
+	s = append(s, v)
+	slices.SortFunc(s, func(a, b dnsname.FQDN) int {
+		return strings.Compare(a.WithTrailingDot(), b.WithTrailingDot())
+	})
+	return s
 }
 
 // underlyingResolvers returns the resolvers that quad-100 should forward
