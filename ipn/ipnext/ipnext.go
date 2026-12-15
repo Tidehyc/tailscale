@@ -446,26 +446,13 @@ type Hooks struct {
 	// OnPolicyChange is called (with LocalBackend.mu held) when the packet
 	// filter changes, so that an extension holding state derived from it can
 	// re-evaluate that state and stop honouring whatever the new filter no
-	// longer permits.
-	//
-	// Peer capability grants are the main such state: [NodeBackend.PeerCaps]
-	// computes them from the filter rather than from the peer, so a grant can
-	// change without any peer changing, and [Hooks.OnPeerUpdate] is both too
-	// late and not always fired for it.
+	// longer permits. Peer capability grants are the main such state.
 	//
 	// Callbacks run synchronously, one filter change at a time and in the
-	// order the changes were installed, which is what lets a callback treat
-	// what it reads afterwards as no older than the filter it was told about.
-	// In exchange a callback must return promptly: it holds the lock the rest
-	// of the backend, including the datapath, waits on.
-	//
-	// A callback should therefore read what re-evaluating the state needs,
-	// which the hook is the only point at which it is guaranteed to be
-	// looking at the node the new filter belongs to, and leave the
-	// re-evaluation to a goroutine of the extension's own. It must not call
-	// back into LocalBackend, whose lock it is holding, and the goroutine
-	// should not either: a reconciliation that reaches back for the state it
-	// was told about may by then be told about a different node.
+	// order the changes were installed. In exchange a callback must return
+	// promptly by reading what re-evaluating the state needs, and performing
+	// the re-evaluation async. It must not call back into LocalBackend,
+	// whose lock it is holding.
 	OnPolicyChange feature.Hooks[func()]
 
 	// MutateNotifyLocked is called to optionally mutate the provided Notify

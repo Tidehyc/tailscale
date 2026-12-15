@@ -124,15 +124,11 @@ type extension struct {
 	conn25                *Conn25            // safe for concurrent access and only set at creation
 	backend               ipnext.SafeBackend // safe for concurrent access and only set at creation
 	clearAllDatapathFlows func()             // safe for concurrent access and only set at creation
-	// grantRefresh calls refreshGrants, serializing and coalescing the calls
-	// the policy change hook makes. Safe for concurrent access and only set at
-	// creation. See [extension.onPolicyChange].
+	// grantRefresh calls refreshGrants, serializing and coalescing the calls the policy change hook makes.
+	// Safe for concurrent access and only set at creation. See [extension.onPolicyChange].
 	grantRefresh *coalescedop.CoalescedOp
-	// policyNode is the node backend the most recent [extension.onPolicyChange]
-	// read, for [extension.refreshGrants] to reconcile the stored grants
-	// against. It is read in the hook rather than in the refresh so that the
-	// refresh never calls back into the backend whose lock the hook holds, and
-	// so that the node whose filter changed is the node reconciled against.
+	// policyNode is the node backend the most recent [extension.onPolicyChange] read, for [extension.refreshGrants]
+	// to reconcile the stored grants against.
 	policyNode syncs.AtomicValue[ipnext.NodeBackend]
 
 	host      ipnext.Host             // set in Init, read-only after
@@ -507,25 +503,8 @@ func (e *extension) onSelfChange(selfNode tailcfg.NodeView) {
 // the packet filter the peer capabilities are now derived from.
 //
 // The hook runs with LocalBackend.mu held, so it does here what its contract
-// asks of it: read what the reconciliation needs, and leave the
-// reconciliation itself, which walks every mapping and repeatedly takes the
-// lock the datapath needs for every inbound packet, to a goroutine of ours.
-// What it needs is the node backend the new filter belongs to; reading it
-// here rather than in [extension.refreshGrants] keeps the refresh from
-// calling back into the backend whose lock this hook holds, and means a
-// profile change swapping the node out mid-refresh cannot have this node's
-// mappings reconciled against another node's grants. Both reads are a loaded
-// pointer, and [coalescedop.CoalescedOp.Do] never blocks, so the hook returns
-// without holding the backend up.
-//
-// Owning that goroutine is what keeps two refreshes from overlapping, which
-// the hook's ordering alone does not: the one that read the older filter
-// could store its grants last, restoring permissions the newer filter had
-// narrowed or revoked and leaving them in place until the next change or the
-// mapping's hourly expiry. A change arriving while a refresh is in flight
-// instead has one further refresh made once it finishes, which both preserves
-// the ordering and coalesces a burst of changes, as netmap churn on a large
-// tailnet produces, into a single further pass rather than one per change.
+// asks of it: read what the reconciliation needs, and leave the reconciliation
+// itself to a goroutine.
 func (e *extension) onPolicyChange() {
 	if !e.conn25.isConfigured() {
 		return
@@ -540,17 +519,7 @@ func (e *extension) onPolicyChange() {
 
 // refreshGrants re-reads the grants the connector has stored, under the
 // capabilities the packet filter gives each peer. It runs on a goroutine of
-// [extension.grantRefresh]'s, which serializes it; see
-// [extension.onPolicyChange].
-//
-// The node backend comes from the hook, which stores the newest it was told
-// about, so a refresh owed to a change that arrived mid-pass reconciles
-// against that change's node rather than one the hook never saw. The grants
-// themselves are read from it as the walk reaches each peer, not captured up
-// front: [ipnext.NodeBackend.PeerCaps] evaluates the filter current at the
-// call, which is the one this refresh exists to converge on, and capturing
-// instead would mean storing grants already known to be superseded whenever
-// the datapath holds a pass up.
+// [extension.grantRefresh]'s, which serializes it.
 func (e *extension) refreshGrants() {
 	nb := e.policyNode.Load()
 	if nb == nil {
@@ -584,11 +553,7 @@ func (e *extension) profileStateChange(loginProfile ipn.LoginProfileView, prefs 
 		e.conn25.connector.reset()
 
 		// Drop the node the policy change hook captured along with the
-		// mappings its grants applied to. A retired node backend keeps its
-		// netmap and every index over it, and nothing fires the hook when the
-		// netmap goes away, so a node held here is held until the next filter
-		// change on the node that replaced it, which on a logged out client
-		// never comes.
+		// mappings its grants applied to.
 		e.policyNode.Store(nil)
 	}
 }

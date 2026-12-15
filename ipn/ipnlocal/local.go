@@ -613,19 +613,23 @@ func NewLocalBackend(logf logger.Logf, logID logid.PublicID, sys *tsd.System, lo
 
 	m := metrics{
 		advertisedRoutes: sys.UserMetricsRegistry().NewGauge(
-			"tailscaled_advertised_routes", "Number of advertised network routes (e.g. by a subnet router)"),
+			"tailscaled_advertised_routes", "Number of advertised network routes (e.g. by a subnet router)",
+		),
 		approvedRoutes: sys.UserMetricsRegistry().NewGauge(
-			"tailscaled_approved_routes", "Number of approved network routes (e.g. by a subnet router)"),
+			"tailscaled_approved_routes", "Number of approved network routes (e.g. by a subnet router)",
+		),
 		serveBytesInbound: usermetric.NewMultiLabelMapWithRegistry[serveLabels](
 			sys.UserMetricsRegistry(),
 			"tailscaled_serve_inbound_bytes_total",
 			"counter",
-			"Bytes received from peers on Serve connections for Tailscale Services, labeled by Tailscale Service name."),
+			"Bytes received from peers on Serve connections for Tailscale Services, labeled by Tailscale Service name.",
+		),
 		serveBytesOutbound: usermetric.NewMultiLabelMapWithRegistry[serveLabels](
 			sys.UserMetricsRegistry(),
 			"tailscaled_serve_outbound_bytes_total",
 			"counter",
-			"Bytes sent to peers on Serve connections for Tailscale Services, labeled by Tailscale Service name."),
+			"Bytes sent to peers on Serve connections for Tailscale Services, labeled by Tailscale Service name.",
+		),
 	}
 
 	b := &LocalBackend{
@@ -3792,10 +3796,9 @@ func (b *LocalBackend) updateFilterLocked(prefs ipn.PrefsView) {
 	if b.sshServer != nil {
 		b.goTracker.Go(b.sshServer.OnPolicyChange)
 	}
-	// Tell extensions holding filter-derived state, like
-	// [ipnext.NodeBackend.PeerCaps], that it is now out of date. Called
-	// synchronously, with b.mu still held, so that a callback observes the
-	// filter changes in the order they were installed and never two at once.
+	// Tell extensions holding filter-derived state, like [ipnext.NodeBackend.PeerCaps],
+	// that it is now out of date. Called synchronously, with b.mu still held, so that
+	// a callback observes the filter changes in the order they were installed.
 	for _, f := range b.extHost.Hooks().OnPolicyChange {
 		f()
 	}
@@ -4850,7 +4853,8 @@ func (b *LocalBackend) onTailnetDefaultAutoUpdate(au bool) {
 				AutoUpdateSet: ipn.AutoUpdatePrefsMask{
 					ApplySet: true,
 				},
-			})
+			},
+		)
 		if err != nil {
 			b.logf("failed to apply tailnet-wide default for auto-updates (%v): %v", au, err)
 			return
@@ -6837,7 +6841,7 @@ func (b *LocalBackend) profileMkdirAllLocked(id ipn.ProfileID, subs ...string) (
 	// Use the LoginProfile ID rather than the UserProfile ID, as the latter may
 	// change over time.
 	dir := b.profileDataPathLocked(id, subs...)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create profile directory: %w", err)
 	}
 	return dir, nil
@@ -7623,7 +7627,8 @@ func (b *LocalBackend) Logout(ctx context.Context, actor ipnauth.Actor) error {
 			WantRunningSet: true,
 			LoggedOutSet:   true,
 			Prefs:          ipn.Prefs{WantRunning: false, LoggedOut: true},
-		})
+		},
+	)
 	b.mu.Unlock()
 	if err != nil {
 		return err
