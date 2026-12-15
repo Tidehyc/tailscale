@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnext"
 	"tailscale.com/net/routecheck"
 	"tailscale.com/syncs"
@@ -176,7 +177,15 @@ func (rt *RouterTracker) watchIPNBus(ctx context.Context, done chan<- struct{}, 
 
 	routers := make(set.Set[tailcfg.NodeID])
 	const mask = ipn.NotifyInProcessNoDisconnect | ipn.NotifyInitialStatus | ipn.NotifyPeerChanges
-	rt.ipnbus.WatchNotifications(ctx, mask, nil, func(n *ipn.Notify) bool {
+	watch := rt.ipnbus.WatchNotifications
+	if bus, ok := rt.ipnbus.(interface {
+		WatchNotificationsWithPeerViews(context.Context, ipnauth.Actor, ipn.NotifyWatchOpt, func(), func(*ipn.Notify) bool)
+	}); ok {
+		watch = func(ctx context.Context, mask ipn.NotifyWatchOpt, added func(), fn func(*ipn.Notify) bool) {
+			bus.WatchNotificationsWithPeerViews(ctx, nil, mask, added, fn)
+		}
+	}
+	watch(ctx, mask, nil, func(n *ipn.Notify) bool {
 		var added, modified, removed []tailcfg.NodeID
 		if s := n.InitialStatus; s != nil {
 			if rt.OnNetMapAvailable != nil {
@@ -192,9 +201,9 @@ func (rt *RouterTracker) watchIPNBus(ctx context.Context, done chan<- struct{}, 
 				}
 			}
 		}
-		for _, p := range n.PeersChanged {
-			nid := p.ID
-			wasTracked := routers.Contains(p.ID)
+		for _, p := range n.PeerChangeViews() {
+			nid := p.ID()
+			wasTracked := routers.Contains(nid)
 			isProbeTarget := p.IsRouter() || p.IsConn25Connector()
 			switch {
 			case !wasTracked && isProbeTarget:

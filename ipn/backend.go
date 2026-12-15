@@ -433,6 +433,12 @@ type Notify struct {
 	// patches in [Notify.PeerChanges].
 	PeersChanged []*tailcfg.Node `json:",omitzero"`
 
+	// PeersChangedViews is an internal read-only alternative used only by
+	// subscribers explicitly opting into peer views. It is not a wire field:
+	// the LocalAPI writer encodes it as PeersChanged. The backing nodes must
+	// remain immutable. Consumers must not modify the slice or its nodes.
+	PeersChangedViews []tailcfg.NodeView `json:"-"`
+
 	// PeersRemoved, if non-empty, lists [tailcfg.NodeID]s that have been
 	// removed from the netmap since the last Notify. See
 	// [Notify.PeersChanged]. This mirrors
@@ -597,6 +603,21 @@ type PeerState struct {
 	// such as [ipnstate.ProtocolWireGuardV1TSPQHybridV1].
 	// It is only set in [PeerWireGuardStateEstablished].
 	Protocol string `json:",omitzero"`
+}
+
+// PeerChangeViews returns the peer changes in either representation. The result
+// and its backing nodes are read-only. It allocates a view slice only when
+// legacy pointer entries need converting; it never deep-copies nodes.
+func (n *Notify) PeerChangeViews() []tailcfg.NodeView {
+	if len(n.PeersChanged) == 0 {
+		return n.PeersChangedViews
+	}
+	peers := make([]tailcfg.NodeView, 0, len(n.PeersChanged)+len(n.PeersChangedViews))
+	peers = append(peers, n.PeersChangedViews...)
+	for _, p := range n.PeersChanged {
+		peers = append(peers, p.View())
+	}
+	return peers
 }
 
 // IsZero reports whether no field of n is set.

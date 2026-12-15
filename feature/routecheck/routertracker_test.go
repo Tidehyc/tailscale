@@ -14,6 +14,8 @@ import (
 
 	"tailscale.com/feature/routecheck"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
+	"tailscale.com/ipn/ipnext"
 	"tailscale.com/ipn/ipnstate"
 	netroutecheck "tailscale.com/net/routecheck"
 	"tailscale.com/tailcfg"
@@ -120,33 +122,43 @@ func TestRouterTracker(t *testing.T) {
 			wantRemoved:  nil,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var gotAdded, gotModified, gotRemoved []tailcfg.NodeID
-				rt := routecheck.TrackRouters(t.Context(), t.Logf, &tc.bus)
-				rt.OnRoutersChange = func(added, modified, removed []tailcfg.NodeID) {
-					gotAdded, gotModified, gotRemoved = added, modified, removed
-				}
-				defer rt.Close()
+		for _, useViews := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/views=%v", tc.name, useViews), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var gotAdded, gotModified, gotRemoved []tailcfg.NodeID
+					var bus ipnext.NotifyWatcher = &tc.bus
+					viewBus := &peerViewBus{ipnBus: tc.bus}
+					if useViews {
+						bus = viewBus
+					}
+					rt := routecheck.TrackRouters(t.Context(), t.Logf, bus)
+					rt.OnRoutersChange = func(added, modified, removed []tailcfg.NodeID) {
+						gotAdded, gotModified, gotRemoved = added, modified, removed
+					}
+					defer rt.Close()
 
-				if started, err := rt.StartStopWatcher(self); err != nil {
-					t.Fatalf("error starting watcher: %v", err)
-				} else if !started {
-					t.Fatalf("failed to start watcher")
-				}
+					if started, err := rt.StartStopWatcher(self); err != nil {
+						t.Fatalf("error starting watcher: %v", err)
+					} else if !started {
+						t.Fatalf("failed to start watcher")
+					}
 
-				synctest.Wait()
-				if diff := gcmp.Diff(tc.wantAdded, gotAdded); diff != "" {
-					t.Errorf("mismatched added: -want, +got:\n%s", diff)
-				}
-				if diff := gcmp.Diff(tc.wantModified, gotModified); diff != "" {
-					t.Errorf("mismatched modified: -want, +got:\n%s", diff)
-				}
-				if diff := gcmp.Diff(tc.wantRemoved, gotRemoved); diff != "" {
-					t.Errorf("mismatched removed: -want, +got:\n%s", diff)
-				}
+					synctest.Wait()
+					if useViews && !viewBus.used {
+						t.Fatal("view subscription not selected")
+					}
+					if diff := gcmp.Diff(tc.wantAdded, gotAdded); diff != "" {
+						t.Errorf("mismatched added: -want, +got:\n%s", diff)
+					}
+					if diff := gcmp.Diff(tc.wantModified, gotModified); diff != "" {
+						t.Errorf("mismatched modified: -want, +got:\n%s", diff)
+					}
+					if diff := gcmp.Diff(tc.wantRemoved, gotRemoved); diff != "" {
+						t.Errorf("mismatched removed: -want, +got:\n%s", diff)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -287,4 +299,20 @@ func withConn25Connector(apps ...string) nodeOptFunc {
 		}
 		n.CapMap[nodecap.Conn25Connector] = vals
 	}
+}
+
+// peerViewBus exposes the optional read-only subscription used by LocalBackend.
+type peerViewBus struct {
+	ipnBus
+	used bool
+}
+
+func (b *peerViewBus) WatchNotificationsWithPeerViews(ctx context.Context, _ ipnauth.Actor, mask ipn.NotifyWatchOpt, added func(), fn func(*ipn.Notify) bool) {
+	b.used = true
+	b.ipnBus.WatchNotifications(ctx, mask, added, func(n *ipn.Notify) bool {
+		copy := *n
+		copy.PeersChangedViews = n.PeerChangeViews()
+		copy.PeersChanged = nil
+		return fn(&copy)
+	})
 }
