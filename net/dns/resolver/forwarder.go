@@ -1390,6 +1390,27 @@ func (f *forwarder) HasConfiguredRouteFor(name dnsname.FQDN) bool {
 	return false
 }
 
+// hasRouteFor reports whether name matches any specific suffix route (including
+// ambient cloud suffix routes such as GCP's "internal.") or a non-ambient
+// global (".") route.
+func (f *forwarder) hasRouteFor(name dnsname.FQDN) bool {
+	f.mu.Lock()
+	routes := f.routes
+	f.mu.Unlock()
+	for _, route := range routes {
+		if route.Suffix == "." {
+			if !route.ambient {
+				return true
+			}
+			continue
+		}
+		if route.Suffix.Contains(name) {
+			return true
+		}
+	}
+	return false
+}
+
 // GetUpstreamResolvers returns the resolvers that would be used to resolve
 // the given FQDN.
 func (f *forwarder) GetUpstreamResolvers(name dnsname.FQDN) []*dnstype.Resolver {
