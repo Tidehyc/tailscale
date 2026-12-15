@@ -456,9 +456,16 @@ type Hooks struct {
 	// Callbacks run synchronously, one filter change at a time and in the
 	// order the changes were installed, which is what lets a callback treat
 	// what it reads afterwards as no older than the filter it was told about.
-	// In exchange a callback must return promptly and must not call back into
-	// LocalBackend, whose lock it is holding; re-evaluating the state itself
-	// belongs on a goroutine of the extension's own.
+	// In exchange a callback must return promptly: it holds the lock the rest
+	// of the backend, including the datapath, waits on.
+	//
+	// A callback should therefore read what re-evaluating the state needs,
+	// which the hook is the only point at which it is guaranteed to be
+	// looking at the node the new filter belongs to, and leave the
+	// re-evaluation to a goroutine of the extension's own. It must not call
+	// back into LocalBackend, whose lock it is holding, and the goroutine
+	// should not either: a reconciliation that reaches back for the state it
+	// was told about may by then be told about a different node.
 	OnPolicyChange feature.Hooks[func()]
 
 	// MutateNotifyLocked is called to optionally mutate the provided Notify
