@@ -9,12 +9,15 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 	"tailscale.com/health"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/types/logger"
 	"tailscale.com/util/backoff"
 	"tailscale.com/util/dnsname"
@@ -48,6 +51,18 @@ type resolvedLinkNameserver struct {
 }
 
 type resolvedLinkDomain struct {
+	Domain      string
+	RoutingOnly bool
+}
+
+type resolvedGlobalNameserver struct {
+	IfIndex int32
+	Family  int32
+	Address []byte
+}
+
+type resolvedGlobalDomain struct {
+	IfIndex     int32
 	Domain      string
 	RoutingOnly bool
 }
@@ -388,8 +403,97 @@ func (m *resolvedManager) SupportsSplitDNS() bool {
 	return true
 }
 
+var (
+	resolvedStubIP  = netip.MustParseAddr("127.0.0.53")
+	resolvedStubIP2 = netip.MustParseAddr("127.0.0.54")
+)
+
 func (m *resolvedManager) GetBaseConfig() (OSConfig, error) {
-	return OSConfig{}, ErrGetBaseConfigNotSupported
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return OSConfig{}, err
+	}
+	rManager := conn.Object(dbusResolvedObject, dbusResolvedPath)
+
+	dnsProp, err := rManager.GetProperty(dbusResolvedInterface + ".DNS")
+	if err != nil {
+		return OSConfig{}, fmt.Errorf("get resolved DNS property: %w", err)
+	}
+	nameservers, err := parseResolvedDNS(dnsProp.Value(), m.ifidx)
+	if err != nil {
+		return OSConfig{}, err
+	}
+
+	var searchDomains []dnsname.FQDN
+	if domProp, err := rManager.GetProperty(dbusResolvedInterface + ".Domains"); err == nil {
+		if doms, err := parseResolvedDomains(domProp.Value(), m.ifidx); err == nil {
+			searchDomains = doms
+		}
+	}
+
+	return OSConfig{
+		Nameservers:   nameservers,
+		SearchDomains: searchDomains,
+	}, nil
+}
+
+// parseResolvedDNS decodes the org.freedesktop.resolve1.Manager.DNS D-Bus
+// property value (signature a(iiay)), returning deduplicated non-Tailscale,
+// non-stub nameserver IPs from links other than skipIfIdx.
+func parseResolvedDNS(raw any, skipIfIdx int) ([]netip.Addr, error) {
+	var entries []resolvedGlobalNameserver
+	if err := dbus.Store([]any{raw}, &entries); err != nil {
+		return nil, fmt.Errorf("parse resolved DNS property: %w", err)
+	}
+	var out []netip.Addr
+	for _, e := range entries {
+		if int(e.IfIndex) == skipIfIdx {
+			continue
+		}
+		if e.Family != unix.AF_INET && e.Family != unix.AF_INET6 {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(e.Address)
+		if !ok {
+			continue
+		}
+		ip = ip.Unmap()
+		if !ip.IsValid() ||
+			ip == tsaddr.TailscaleServiceIP() ||
+			ip == tsaddr.TailscaleServiceIPv6() ||
+			ip == resolvedStubIP ||
+			ip == resolvedStubIP2 {
+			continue
+		}
+		if !slices.Contains(out, ip) {
+			out = append(out, ip)
+		}
+	}
+	return out, nil
+}
+
+// parseResolvedDomains decodes the org.freedesktop.resolve1.Manager.Domains
+// D-Bus property value (signature a(isb)), returning deduplicated search
+// domains (RoutingOnly == false) from links other than skipIfIdx.
+func parseResolvedDomains(raw any, skipIfIdx int) ([]dnsname.FQDN, error) {
+	var entries []resolvedGlobalDomain
+	if err := dbus.Store([]any{raw}, &entries); err != nil {
+		return nil, fmt.Errorf("parse resolved Domains property: %w", err)
+	}
+	var out []dnsname.FQDN
+	for _, e := range entries {
+		if int(e.IfIndex) == skipIfIdx || e.RoutingOnly {
+			continue
+		}
+		fqdn, err := dnsname.ToFQDN(e.Domain)
+		if err != nil {
+			continue
+		}
+		if !slices.Contains(out, fqdn) {
+			out = append(out, fqdn)
+		}
+	}
+	return out, nil
 }
 
 func (m *resolvedManager) Close() error {
