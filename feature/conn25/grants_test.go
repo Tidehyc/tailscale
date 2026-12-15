@@ -306,18 +306,13 @@ func TestOnPolicyChangeConcurrentChange(t *testing.T) {
 	close(release)
 	e.grantRefresh.Wait()
 
-	for _, tt := range []struct {
-		port uint16
-		want bool
-	}{
-		{443, true},
-		{80, false}, // from the superseded reading, which must not be what was stored last
-	} {
-		want := wantVerdict(tt.want)
-		if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, tt.port); got != want {
-			t.Errorf("realIPForTransitIPConnection(:%d) = %v, want %v; a refresh that read the old filter applied last",
-				tt.port, got, want)
-		}
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 443); got != transitIPAllowed {
+		t.Errorf("realIPForTransitIPConnection(:443) = %v, want %v", got, transitIPAllowed)
+	}
+	// 80 comes from the superseded reading, which must not be what was stored last.
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 80); got != transitIPDenied {
+		t.Errorf("realIPForTransitIPConnection(:80) = %v, want %v; a refresh that read the old filter applied last",
+			got, transitIPDenied)
 	}
 }
 
@@ -410,21 +405,72 @@ func TestOnPolicyChangeNodeSwap(t *testing.T) {
 	close(release)
 	e.grantRefresh.Wait()
 
-	for _, tt := range []struct {
-		port uint16
-		want bool
-	}{
-		{443, true},
-		{80, false}, // from the node the hook was never told about
-	} {
-		want := wantVerdict(tt.want)
-		if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, tt.port); got != want {
-			t.Errorf("realIPForTransitIPConnection(:%d) = %v, want %v; the refresh read a node the hook never saw",
-				tt.port, got, want)
-		}
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 443); got != transitIPAllowed {
+		t.Errorf("realIPForTransitIPConnection(:443) = %v, want %v", got, transitIPAllowed)
+	}
+	// 80 is permitted only by the node the hook was never told about.
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 80); got != transitIPDenied {
+		t.Errorf("realIPForTransitIPConnection(:80) = %v, want %v; the refresh read a node the hook never saw",
+			got, transitIPDenied)
 	}
 	if got := other.callCount(); got != 0 {
 		t.Errorf("the swapped-in node's grants were read %d times, want 0", got)
+	}
+}
+
+// TestOnSelfChangeRefreshesAfterUnconfigured checks that becoming configured
+// again reconciles the grants the connector's mappings still hold.
+//
+// Becoming unconfigured does not reset the connector, so its mappings outlive
+// it, but [extension.onPolicyChange] drops the filter changes that arrive while
+// it lasts. The self node attribute that configures conn25 is not a filter
+// input, so nothing fires the hook again on the way back, and without a refresh
+// here the mappings would enforce the pre-revocation grant until they expire.
+func TestOnSelfChangeRefreshesAfterUnconfigured(t *testing.T) {
+	const appName = "app"
+
+	peerIP := netip.MustParseAddr("100.64.0.1")
+	peerNode := (&tailcfg.Node{ID: 1, Addresses: []netip.Prefix{netip.PrefixFrom(peerIP, 32)}}).View()
+	transitIP := netip.MustParseAddr("192.0.2.1")
+
+	c := newTestConnectorWithMapping(t, appName, peerNode, transitIP, []tailcfg.RawMessage{`"tcp:80"`, `"tcp:443"`})
+
+	g := &fakeGrants{caps: grantFor(appName, `"tcp:80"`, `"tcp:443"`)}
+	e := newTestExtension(t, c, g)
+
+	e.onPolicyChange()
+	e.grantRefresh.Wait()
+
+	// The self node loses the conn25 attribute. The mapping stays registered.
+	e.onSelfChange((&tailcfg.Node{}).View())
+	if e.conn25.isConfigured() {
+		t.Fatal("conn25 still configured after a self node with no conn25 attribute")
+	}
+
+	// The grant is narrowed while we are unconfigured, and the filter change
+	// carrying it is dropped.
+	g.set(grantFor(appName, `"tcp:443"`))
+	e.onPolicyChange()
+	e.grantRefresh.Wait()
+
+	selfNode := makeSelfNode(t, []appctype.AppConnectorAttr{{
+		Name:       appName,
+		Connectors: []string{"tag:woo"},
+		Domains:    []string{"example.com"},
+		Mode:       appctype.MagicIP,
+	}}, appctype.Conn25PoolsAttr{}, nil)
+	e.onSelfChange(selfNode)
+	if !e.conn25.isConfigured() {
+		t.Fatal("conn25 not configured after a self node carrying the conn25 attribute")
+	}
+	e.grantRefresh.Wait()
+
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 443); got != transitIPAllowed {
+		t.Errorf("realIPForTransitIPConnection(:443) = %v, want %v", got, transitIPAllowed)
+	}
+	if got := verdictFor(c, ipproto.TCP, peerIP, transitIP, 80); got != transitIPDenied {
+		t.Errorf("realIPForTransitIPConnection(:80) = %v, want %v; it was revoked while unconfigured, by a filter change nothing refired",
+			got, transitIPDenied)
 	}
 }
 

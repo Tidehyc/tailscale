@@ -24,6 +24,7 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 	"tailscale.com/types/opt"
+	"tailscale.com/util/coalescedop"
 	"tailscale.com/util/dnsname"
 	"tailscale.com/util/must"
 	"tailscale.com/util/set"
@@ -731,6 +732,9 @@ func TestReconfigDoesNotReissueInUseAddresses(t *testing.T) {
 			ext := &extension{
 				conn25: c,
 			}
+			// onSelfChange asks for a grant refresh when it finds conn25
+			// configured, which Init would have made ready.
+			ext.grantRefresh = coalescedop.New(ext.refreshGrants)
 
 			_, err := c.client.reserveAddresses(appName, domain, tt.dstOne, 10, testConnectorPeer, "")
 			if !errors.Is(err, errUninitializedIPPool) {

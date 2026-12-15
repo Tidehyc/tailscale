@@ -451,8 +451,9 @@ type Hooks struct {
 	// Callbacks run synchronously, one filter change at a time and in the
 	// order the changes were installed. In exchange a callback must return
 	// promptly by reading what re-evaluating the state needs, and performing
-	// the re-evaluation async. It must not call back into LocalBackend,
-	// whose lock it is holding.
+	// the re-evaluation async. Beyond [Host.NodeBackend], which is lock-free
+	// and gives the filter the change installed, it must not call back into
+	// LocalBackend, whose lock it is holding.
 	OnPolicyChange feature.Hooks[func()]
 
 	// MutateNotifyLocked is called to optionally mutate the provided Notify

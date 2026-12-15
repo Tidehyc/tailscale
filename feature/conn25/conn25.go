@@ -83,12 +83,10 @@ func init() {
 		return
 	}
 	ipnext.RegisterExtension(featureName, func(logf logger.Logf, sb ipnext.SafeBackend) (ipnext.Extension, error) {
-		e := &extension{
+		return &extension{
 			conn25:  newConn25(logger.WithPrefix(logf, "conn25: ")),
 			backend: sb,
-		}
-		e.grantRefresh = coalescedop.New(e.refreshGrants)
-		return e, nil
+		}, nil
 	})
 	ipnlocal.RegisterPeerAPIHandler("/v0/connector/transit-ip", handleConnectorTransitIP)
 	ipnlocal.HookReplyToDNSQueries.Add(handleHookReplyToDNSQueries)
@@ -125,7 +123,8 @@ type extension struct {
 	backend               ipnext.SafeBackend // safe for concurrent access and only set at creation
 	clearAllDatapathFlows func()             // safe for concurrent access and only set at creation
 	// grantRefresh calls refreshGrants, serializing and coalescing the calls the policy change hook makes.
-	// Safe for concurrent access and only set at creation. See [extension.onPolicyChange].
+	// Safe for concurrent access and only set in Init, before the hook that uses it is registered.
+	// See [extension.onPolicyChange].
 	grantRefresh *coalescedop.CoalescedOp
 	// policyNode is the node backend the most recent [extension.onPolicyChange] read, for [extension.refreshGrants]
 	// to reconcile the stored grants against.
@@ -146,6 +145,9 @@ func (e *extension) Init(host ipnext.Host) error {
 		return nil
 	}
 	e.host = host
+	// Created here rather than at construction so that it exists by the time
+	// installHooks registers the policy change hook that calls it.
+	e.grantRefresh = coalescedop.New(e.refreshGrants)
 
 	dph := newDatapathHandler(e.conn25, e.conn25.logf)
 	if err := e.installHooks(dph); err != nil {
@@ -495,7 +497,17 @@ func (e *extension) onSelfChange(selfNode tailcfg.NodeView) {
 	// Store the routes only once the config parsed, so a bad self node
 	// leaves the previous routes and config in place together.
 	e.conn25.appDNSRoutes.Store(cfg.appDNSRoutes())
+	wasConfigured := e.conn25.isConfigured()
 	e.conn25.reconfig(cfg)
+	if !wasConfigured && cfg.isConfigured {
+		// Becoming unconfigured leaves the connector's mappings registered, and
+		// [extension.onPolicyChange] drops the filter changes that arrive while
+		// we are. Nothing fires the hook for those changes again once we are
+		// configured, since the self node attribute this reads is not a filter
+		// input, so reconcile the grants here rather than let the mappings keep
+		// enforcing a filter that may be arbitrarily out of date.
+		e.grantRefresh.Do()
+	}
 }
 
 // onPolicyChange implements the [ipnext.Hooks.OnPolicyChange] hook, bringing
@@ -506,14 +518,18 @@ func (e *extension) onSelfChange(selfNode tailcfg.NodeView) {
 // asks of it: read what the reconciliation needs, and leave the reconciliation
 // itself to a goroutine.
 func (e *extension) onPolicyChange() {
-	if !e.conn25.isConfigured() {
-		return
-	}
 	nb := e.host.NodeBackend()
 	if nb == nil {
 		return
 	}
+	// Capture the node even while unconfigured, so that the refresh
+	// [extension.onSelfChange] asks for on becoming configured again has a
+	// filter to read. The node keeps its filter up to date in place, so this
+	// stays current until the node itself is replaced.
 	e.policyNode.Store(nb)
+	if !e.conn25.isConfigured() {
+		return
+	}
 	e.grantRefresh.Do()
 }
 
