@@ -492,7 +492,19 @@ func (e *extension) onSelfChange(selfNode tailcfg.NodeView) {
 // onPolicyChange implements the [ipnext.Hooks.OnPolicyChange] hook, bringing
 // the grants stored with the connector's transit IP mappings back in line with
 // the packet filter the peer capabilities are now derived from.
+//
+// The hook runs with LocalBackend.mu held, so the refresh itself, which walks
+// every mapping and repeatedly takes the lock the datapath needs for every
+// inbound packet, goes on a goroutine of ours rather than holding up the
+// backend for as long as the datapath is busy.
 func (e *extension) onPolicyChange() {
+	go e.refreshGrants()
+}
+
+// refreshGrants re-reads the grants the connector has stored, under the
+// capabilities the current packet filter gives each peer. It runs on its own
+// goroutine; see [extension.onPolicyChange].
+func (e *extension) refreshGrants() {
 	if !e.conn25.isConfigured() {
 		return
 	}
